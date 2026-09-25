@@ -1,0 +1,5 @@
+*.tgz
+*.bin
+*.wip
+configure_wifi.cfg
+wifi_setup.log
