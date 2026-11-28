@@ -10,6 +10,7 @@ set -euo pipefail
 TOKEN="${1:-}"
 RTSP_URL="${2:-rtsp://192.168.1.59/ch0_0.h264}"
 GO2RTC_VERSION="v1.9.14"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run with sudo." >&2
@@ -36,20 +37,23 @@ chmod 755 /usr/local/bin/go2rtc
 id go2rtc >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin go2rtc
 install -d -o go2rtc -g go2rtc /etc/go2rtc
 
-# The API and player listen on loopback only, so the tunnel is the only way in.
-# The RTSP restream is off. WebRTC is tried first and the player falls back to
-# MSE over the tunnel's WebSocket when UDP cannot get through (Starlink CGNAT).
+# The API and loopback RTSP listener stay on 127.0.0.1, so the tunnel is the
+# only way in. ffmpeg transcodes the camera's G.711 u-law audio to AAC so HLS
+# and MSE players receive audio alongside WebRTC, while video stays copy-only.
 cat > /etc/go2rtc/go2rtc.yaml <<EOF
 api:
   listen: "127.0.0.1:1984"
 rtsp:
-  listen: ""
+  listen: "127.0.0.1:8554"
 webrtc:
   listen: ":8555"
   candidates:
     - stun:8555
 streams:
-  cam: $RTSP_URL
+  cam_raw: $RTSP_URL
+  cam:
+    - rtsp://127.0.0.1:8554/cam_raw
+    - ffmpeg:cam_raw#audio=aac
 EOF
 chown go2rtc:go2rtc /etc/go2rtc/go2rtc.yaml
 
@@ -68,6 +72,12 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+
+echo "== ffmpeg"
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  apt-get update -q
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q ffmpeg
+fi
 
 echo "== cloudflared"
 if ! command -v cloudflared >/dev/null 2>&1; then
@@ -91,9 +101,60 @@ systemctl daemon-reload
 systemctl enable --now go2rtc
 systemctl restart cloudflared
 
+if [ -f "$SCRIPT_DIR/yi-adaptive-stream.py" ] && command -v python3 >/dev/null 2>&1; then
+  echo "== yi-adaptive-stream"
+  CAMERA_HOST="${RTSP_URL#rtsp://}"
+  CAMERA_HOST="${CAMERA_HOST#*@}"
+  CAMERA_HOST="${CAMERA_HOST%%/*}"
+  CAMERA_HOST="${CAMERA_HOST%%:*}"
+
+  install -m 755 "$SCRIPT_DIR/yi-adaptive-stream.py" /usr/local/bin/yi-adaptive-stream.py
+
+  if [ ! -f /etc/default/yi-adaptive-stream ]; then
+    cat > /etc/default/yi-adaptive-stream <<EOF
+CAMERA_IP=$CAMERA_HOST
+STREAM_NAME=cam_raw
+LOW_THRESHOLD=45
+HIGH_THRESHOLD=60
+LOW_STREAK=3
+HIGH_STREAK=5
+POLL_INTERVAL=10
+EOF
+  fi
+
+  cat > /etc/systemd/system/yi-adaptive-stream.service <<'EOF'
+[Unit]
+Description=Adaptive RTSP stream switcher for yi-hack camera
+Wants=go2rtc.service
+After=go2rtc.service
+
+[Service]
+User=go2rtc
+EnvironmentFile=-/etc/default/yi-adaptive-stream
+ExecStart=/usr/bin/python3 -u /usr/local/bin/yi-adaptive-stream.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  # Ensure both ch0_0.h264 (high) and ch0_1.h264 (low) are enabled on the camera.
+  if curl -fsS -m 5 "http://$CAMERA_HOST/cgi-bin/get_configs.sh?conf=system" | grep -q '"RTSP_STREAM":"high"'; then
+    curl -fsS -m 5 -H 'Content-Type: application/json' \
+      -d '{"RTSP_STREAM":"both"}' \
+      "http://$CAMERA_HOST/cgi-bin/set_configs.sh?conf=system" >/dev/null || true
+    curl -fsS -m 5 "http://$CAMERA_HOST/cgi-bin/service.sh?name=rtsp&action=stop" >/dev/null || true
+    curl -fsS -m 4 "http://$CAMERA_HOST/cgi-bin/service.sh?name=rtsp&action=start" >/dev/null || true
+  fi
+
+  systemctl daemon-reload
+  systemctl enable --now yi-adaptive-stream
+fi
+
 sleep 3
 echo
-systemctl --no-pager --lines=0 status go2rtc cloudflared || true
+systemctl --no-pager --lines=0 status go2rtc cloudflared yi-adaptive-stream || true
 echo
 if curl -fs http://127.0.0.1:1984/api/streams >/dev/null; then
   echo "go2rtc is up. On the Pi: curl http://127.0.0.1:1984/api/streams"

@@ -74,9 +74,19 @@ The camera does not run this itself because it has 60 MB of RAM with about 16 MB
 
 5. Open `https://cam.example.com/stream.html?src=cam`.
 
-go2rtc listens on `127.0.0.1:1984` only, so the tunnel is the only way in. The player tries WebRTC first and falls back to MSE over the tunnel's WebSocket. MSE carries video only because browsers do not play the camera's G.711 audio that way. WebRTC carries both when it can connect.
+go2rtc listens on `127.0.0.1:1984` (and `127.0.0.1:8554` for local `ffmpeg` audio transcoding), so the tunnel is the only way in. Video passes through untouched, and `ffmpeg` transcodes the camera's G.711 audio to AAC (`ffmpeg:cam_raw#audio=aac`) so MSE and HLS players receive audio as well as WebRTC.
 
-Logs: `journalctl -u go2rtc` and `journalctl -u cloudflared`.
+### Adaptive quality on weak Wi-Fi
+
+`yi-hack-MStar` encodes fixed profiles in hardware (`ch0_0.h264` at 1080p and `ch0_1.h264` at 360p) without a runtime bitrate slider. When `remote/setup-pi.sh` runs, it also installs `yi-adaptive-stream` ([yi-adaptive-stream.py](remote/yi-adaptive-stream.py)) on the Pi and sets `RTSP_STREAM=both` on the camera so both streams are available (only the stream `go2rtc` pulls crosses Wi-Fi).
+
+The service polls `http://<camera-ip>/cgi-bin/status.json` every 10 seconds for `wlan_strength`:
+- Drops `cam_raw` in `go2rtc` to `ch0_1.h264` (360p) if `wlan_strength < 45` (or status times out) for 3 consecutive checks.
+- Returns `cam_raw` to `ch0_0.h264` (1080p) once `wlan_strength >= 60` for 5 consecutive checks.
+
+Thresholds can be tuned in `/etc/default/yi-adaptive-stream` on the Pi (`systemctl restart yi-adaptive-stream` to apply).
+
+Logs: `journalctl -u go2rtc`, `journalctl -u yi-adaptive-stream`, and `journalctl -u cloudflared`.
 
 ## Credit
 
