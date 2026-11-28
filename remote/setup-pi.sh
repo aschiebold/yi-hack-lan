@@ -38,8 +38,8 @@ id go2rtc >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin
 install -d -o go2rtc -g go2rtc /etc/go2rtc
 
 # The API and loopback RTSP listener stay on 127.0.0.1, so the tunnel is the
-# only way in. ffmpeg transcodes the camera's G.711 u-law audio to AAC so HLS
-# and MSE players receive audio alongside WebRTC, while video stays copy-only.
+# only way in. A single ffmpeg producer copies H.264 video and transcodes
+# G.711 audio to 48 kHz AAC so video and audio stay in sync for HLS/MSE.
 cat > /etc/go2rtc/go2rtc.yaml <<EOF
 api:
   listen: "127.0.0.1:1984"
@@ -51,9 +51,7 @@ webrtc:
     - stun:8555
 streams:
   cam_raw: $RTSP_URL
-  cam:
-    - rtsp://127.0.0.1:8554/cam_raw
-    - ffmpeg:cam_raw#audio=aac
+  cam: ffmpeg:cam_raw#video=copy#audio=aac#raw=-ar#raw=48000#raw=-b:a#raw=48k
 EOF
 chown go2rtc:go2rtc /etc/go2rtc/go2rtc.yaml
 

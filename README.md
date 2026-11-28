@@ -74,7 +74,7 @@ The camera does not run this itself because it has 60 MB of RAM with about 16 MB
 
 5. Open `https://cam.example.com/stream.html?src=cam`.
 
-go2rtc listens on `127.0.0.1:1984` (and `127.0.0.1:8554` for local `ffmpeg` audio transcoding), so the tunnel is the only way in. Video passes through untouched, and `ffmpeg` transcodes the camera's G.711 audio to AAC (`ffmpeg:cam_raw#audio=aac`) so MSE and HLS players receive audio as well as WebRTC.
+go2rtc listens on `127.0.0.1:1984` (and `127.0.0.1:8554` for local `ffmpeg` audio transcoding), so the tunnel is the only way in. A single `ffmpeg` producer copies H.264 video untouched and transcodes the camera's G.711 audio to 48 kHz AAC (`ffmpeg:cam_raw#video=copy#audio=aac#raw=-ar#raw=48000#raw=-b:a#raw=48k`) so video and audio stay synchronized for HLS, MSE, and WebRTC.
 
 ### Adaptive quality on weak Wi-Fi
 
